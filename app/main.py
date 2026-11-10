@@ -6,7 +6,10 @@ import psycopg
 from psycopg.rows import dict_row
 
 load_dotenv()
-app = FastAPI(title="Neel AI Content Manager", version="0.1.0")
+app = FastAPI(title="Neel AI Content Manager", version="0.2.0")
+
+from app.x_oauth import router as x_oauth_router
+app.include_router(x_oauth_router)
 
 @app.get("/health")
 def health():
