@@ -24,3 +24,27 @@ def drafts():
         return conn.execute(
             "SELECT id, kind, body, status, created_at FROM drafts ORDER BY created_at DESC LIMIT 50"
         ).fetchall()
+
+@app.get("/health/database")
+def database_health():
+    """Check database connectivity and required schema without exposing records."""
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    required = {
+        "approvals", "drafts", "ideas", "post_metrics",
+        "scheduled_posts", "source_accounts"
+    }
+    try:
+        with psycopg.connect(url, connect_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = 'public'"
+                )
+                existing = {row[0] for row in cur.fetchall()}
+        if not required.issubset(existing):
+            raise HTTPException(status_code=503, detail="Database unavailable")
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"status": "ok", "database": "connected", "schema": "ready"}
