@@ -20,3 +20,5 @@ Private-by-default FastAPI + standard PostgreSQL starter for @neelmishh. Works w
 **Security:** This is a scaffold, not a deployed production API. No authenticated write endpoints and no automated publishing are enabled. Do not deploy the draft-read endpoint publicly before adding authentication. Never commit `.env`, X credentials, or database passwords.
 
 **Publishing policy:** Approval must bind to an immutable content version; AI-generated third-party replies stay human-published unless independently authorized by X.
+
+Deployment initialized for Vercel.
