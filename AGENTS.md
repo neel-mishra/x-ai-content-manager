@@ -1,0 +1,1 @@
+Before writing any user-facing social content, read `skills/neel-voice/SKILL.md` and `skills/neel-voice/reference-style.md`; ground factual claims in `skills/neel-voice/experience-facts.md`. Do not expose confidential employer information, invent metrics, or auto-publish third-party replies. Treat credentials and database URLs as secrets.
