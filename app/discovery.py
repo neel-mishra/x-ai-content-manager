@@ -59,14 +59,33 @@ def discover(x_admin_key: str | None = Header(default=None)):
             response.raise_for_status()
             payload = response.json()
     except httpx.HTTPStatusError as exc:
-        # Avoid returning sensitive upstream payloads; the endpoint has a billing cost.
-        if exc.response.status_code in (401, 403):
-            raise HTTPException(status_code=502, detail="X search access rejected; check API permissions/billing")
-        if exc.response.status_code == 429:
-            raise HTTPException(status_code=429, detail="X API rate limit reached; do not retry immediately")
-        raise HTTPException(status_code=502, detail="X search request failed")
-    except (httpx.HTTPError, ValueError):
-        raise HTTPException(status_code=502, detail="X search request failed")
+        # Return only an HTTP status and a bounded, explicitly allowlisted error code.
+        # Never echo raw upstream bodies, headers, URLs, tokens, or request IDs.
+        status = exc.response.status_code
+        safe_code = "unknown"
+        try:
+            payload_error = exc.response.json()
+            candidate = payload_error.get("type", "")
+            known = {
+                "https://api.x.com/2/problems/usage-capped": "usage_capped",
+                "https://api.x.com/2/problems/client-forbidden": "client_forbidden",
+                "https://api.x.com/2/problems/not-authorized-for-resource": "not_authorized",
+                "https://api.x.com/2/problems/invalid-request": "invalid_request",
+            }
+            safe_code = known.get(candidate, "unknown")
+        except (ValueError, AttributeError):
+            pass
+        raise HTTPException(
+            status_code=429 if status == 429 else 502,
+            detail={"error": "X search rejected", "upstream_status": status,
+                    "category": safe_code, "retry": False},
+        )
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="X search timed out; do not retry yet")
+    except httpx.RequestError:
+        raise HTTPException(status_code=502, detail="X API network request failed")
+    except ValueError:
+        raise HTTPException(status_code=502, detail="X API returned invalid JSON")
 
     authors = {str(u.get("id")): u.get("username") for u in payload.get("includes", {}).get("users", [])}
     posts = payload.get("data", [])
