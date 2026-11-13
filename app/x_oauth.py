@@ -158,3 +158,31 @@ def oauth_callback(
         "X account @neelmishh connected successfully. You can close this tab.",
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
+
+@router.get("/api/x/connection-status")
+def connection_status(x_admin_key: str | None = Header(default=None)):
+    """Authenticated, database-only check. Never return OAuth credentials."""
+    _config()
+    if not x_admin_key or not secrets.compare_digest(x_admin_key, os.environ["X_ADMIN_KEY"]):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    try:
+        with _db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT username, access_expires_at, scopes "
+                    "FROM x_oauth_credentials WHERE lower(username) = %s",
+                    (EXPECTED_USERNAME,)
+                )
+                row = cur.fetchone()
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="OAuth storage unavailable")
+    if not row:
+        return {"connected": False, "account": EXPECTED_USERNAME}
+    username, expires, scopes = row
+    return {
+        "connected": True,
+        "account": username,
+        "access_token_expired": bool(expires and expires <= datetime.now(timezone.utc)),
+        "has_refresh_permission": "offline.access" in (scopes or "").split(),
+        "note": "Stored connection verified; this endpoint does not call X."
+    }
