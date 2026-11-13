@@ -10,6 +10,8 @@ app = FastAPI(title="Neel AI Content Manager", version="0.2.0")
 
 from app.x_oauth import router as x_oauth_router
 app.include_router(x_oauth_router)
+from app.discovery import router as discovery_router
+app.include_router(discovery_router)
 
 @app.get("/health")
 def health():
