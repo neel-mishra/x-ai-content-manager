@@ -14,6 +14,8 @@ from app.discovery import router as discovery_router
 app.include_router(discovery_router)
 from app.review import router as research_review_router
 app.include_router(research_review_router)
+from app.editorial import router as editorial_router
+app.include_router(editorial_router)
 
 @app.get("/health")
 def health():
