@@ -186,3 +186,107 @@ def connection_status(x_admin_key: str | None = Header(default=None)):
         "has_refresh_permission": "offline.access" in (scopes or "").split(),
         "note": "Stored connection verified; this endpoint does not call X."
     }
+
+@router.post("/api/x/profile/read")
+def read_x_profile(x_admin_key: str | None = Header(default=None)):
+    """One explicitly requested X API read; no posting, searches, or background polling."""
+    cipher = _config()
+    if not x_admin_key or not secrets.compare_digest(x_admin_key, os.environ["X_ADMIN_KEY"]):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    try:
+        with _db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT x_user_id, access_token_encrypted, refresh_token_encrypted, "
+                    "access_expires_at FROM x_oauth_credentials "
+                    "WHERE lower(username) = %s", (EXPECTED_USERNAME,)
+                )
+                row = cur.fetchone()
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="Credential storage unavailable")
+    if not row:
+        raise HTTPException(status_code=409, detail="X account not connected")
+
+    user_id, encrypted_access, encrypted_refresh, expiry = row
+    try:
+        access = cipher.decrypt(encrypted_access.encode()).decode()
+        refresh = cipher.decrypt(encrypted_refresh.encode()).decode()
+    except InvalidToken:
+        raise HTTPException(status_code=503, detail="Stored credentials could not be decrypted")
+
+    def renew_token(current_refresh):
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                response = client.post(
+                    TOKEN_URL,
+                    data={"grant_type": "refresh_token", "refresh_token": current_refresh},
+                    auth=(os.environ["X_CLIENT_ID"], os.environ["X_CLIENT_SECRET"]),
+                )
+                response.raise_for_status()
+                payload = response.json()
+                fresh_access = payload["access_token"]
+                fresh_refresh = payload.get("refresh_token", current_refresh)
+                fresh_expiry = datetime.now(timezone.utc) + timedelta(
+                    seconds=max(0, int(payload.get("expires_in", 7200)))
+                )
+        except (httpx.HTTPError, KeyError, ValueError):
+            raise HTTPException(status_code=502, detail="X token refresh failed")
+        # Persist rotated refresh token before attempting any resource read.
+        try:
+            with _db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE x_oauth_credentials SET "
+                        "access_token_encrypted=%s, refresh_token_encrypted=%s, "
+                        "access_expires_at=%s, updated_at=now() "
+                        "WHERE x_user_id=%s",
+                        (cipher.encrypt(fresh_access.encode()).decode(),
+                         cipher.encrypt(fresh_refresh.encode()).decode(),
+                         fresh_expiry, user_id),
+                    )
+        except psycopg.Error:
+            raise HTTPException(status_code=503, detail="Refreshed credentials could not be saved")
+        return fresh_access
+
+    if expiry is None or expiry <= datetime.now(timezone.utc) + timedelta(seconds=90):
+        access = renew_token(refresh)
+
+    def request_profile(token):
+        with httpx.Client(timeout=15.0) as client:
+            return client.get(
+                ME_URL,
+                params={"user.fields": "created_at,description,public_metrics,profile_image_url"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+    try:
+        response = request_profile(access)
+        if response.status_code == 401:
+            access = renew_token(refresh)
+            response = request_profile(access)
+        response.raise_for_status()
+        profile = response.json()["data"]
+    except (httpx.HTTPError, KeyError, ValueError):
+        raise HTTPException(status_code=502, detail="X profile read failed")
+
+    if str(profile.get("id", "")) != str(user_id) or str(profile.get("username", "")).lower() != EXPECTED_USERNAME:
+        raise HTTPException(status_code=409, detail="Authorized X account does not match")
+
+    # Return only bounded public profile fields, never tokens or raw API responses.
+    metrics = profile.get("public_metrics", {})
+    return {
+        "status": "ok",
+        "account": EXPECTED_USERNAME,
+        "profile": {
+            "name": profile.get("name"),
+            "username": profile.get("username"),
+            "description": profile.get("description"),
+            "created_at": profile.get("created_at"),
+            "public_metrics": {
+                key: metrics.get(key) for key in
+                ("followers_count", "following_count", "tweet_count", "listed_count")
+            },
+        },
+        "note": "One authorized, read-only X API request; nothing published.",
+    }
