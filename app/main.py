@@ -26,6 +26,8 @@ from app.voice_critic import router as voice_critic_router
 app.include_router(voice_critic_router)
 from app.content_ops import router as content_ops_router
 app.include_router(content_ops_router)
+from app.operations_dashboard import router as operations_dashboard_router
+app.include_router(operations_dashboard_router)
 
 @app.get("/health")
 def health():
