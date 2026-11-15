@@ -60,6 +60,12 @@ def update_idea(idea_id: int, request: IdeaDecision,
     try:
         with _db() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT evidence_status FROM editorial_ideas WHERE id=%s FOR UPDATE", (idea_id,))
+                existing = cur.fetchone()
+                if not existing:
+                    raise HTTPException(status_code=404, detail="Idea not found")
+                if request.decision == "approved" and (request.evidence_status or existing[0]) == "rejected":
+                    raise HTTPException(status_code=409, detail="Rejected evidence cannot be prioritized")
                 cur.execute(
                     "UPDATE editorial_ideas SET approval_status=%s,"
                     "evidence_status=COALESCE(%s,evidence_status),"
@@ -204,12 +210,15 @@ def queue_approved(request: ScheduleRequest,
                     raise HTTPException(status_code=409, detail="Current voice rules block this post")
                 cur.execute(
                     "INSERT INTO scheduled_posts (approval_id,scheduled_at,status) "
-                    "VALUES (%s,%s,'queued') ON CONFLICT (approval_id) DO NOTHING RETURNING id",
+                    "VALUES (%s,%s,'queued') "
+                    "ON CONFLICT (approval_id) DO UPDATE SET "
+                    "scheduled_at=EXCLUDED.scheduled_at,status='queued',last_error=NULL "
+                    "WHERE scheduled_posts.status='cancelled' RETURNING id",
                     (approval_id,when)
                 )
                 result=cur.fetchone()
                 if not result:
-                    raise HTTPException(status_code=409, detail="Post already staged")
+                    raise HTTPException(status_code=409, detail="Post already staged in an active queue entry")
                 queue_id=result[0]
                 cur.execute("UPDATE drafts SET status='scheduled' WHERE id=%s",(request.draft_id,))
     except psycopg.Error:
