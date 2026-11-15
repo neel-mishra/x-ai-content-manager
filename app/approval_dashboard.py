@@ -124,6 +124,17 @@ function renderEditor() {
   if(d.evidence_status)notes.push("Idea evidence status: "+d.evidence_status);
   if(d.privacy_review_required)notes.push("Privacy approval required by source idea.");
   append(root,el("h3","Review notes"),el("pre",notes.length?notes.join("\n\n"):"No automatic flags. Human review is still required."));
+  const lint = d.style_check;
+  if(lint){
+    const issues = [
+      ...(lint.blocking || []).map(x=>"BLOCK: "+x),
+      ...(lint.warnings || []).map(x=>"Review: "+x),
+      ...(lint.manual_review_required || []).map(x=>"Human check: "+x)
+    ];
+    append(root,el("h3","Neel voice · style review"),
+      el("div","Rules revision: "+lint.style_revision+" · "+(lint.passes_mechanical_checks?"Mechanical checks passed":"Editing required"),"muted"),
+      el("pre",issues.join("\\n\\n") || "No automatic findings."));
+  }
   if(["review","draft"].includes(d.status)){
     const gate=el("div");
     const evidence=addReview(gate,"I've checked every factual claim and its supporting evidence.");
