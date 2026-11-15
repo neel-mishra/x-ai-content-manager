@@ -207,10 +207,10 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
             resp.raise_for_status()
             text, rationale, checks, flags = parse_draft_response(resp.json())
             if len(text) > 280:
-                checks = list(checks) + [
+                checks = [
                     f"Draft is {len(text)} characters; exceeds the 280-character target. "
                     "Edit before any approval or publication."
-                ]
+                ] + list(checks)
     except httpx.HTTPStatusError as exc:
         _mark_failure(body.idea_id, "provider_http_" + str(exc.response.status_code))
         raise HTTPException(
