@@ -165,6 +165,56 @@ function renderEditor() {
     reject.addEventListener("click",()=>decide("rejected"));
     append(buttons,approve,reject);root.appendChild(buttons);
   }
+  if(["review","draft"].includes(d.status) && d.kind==="post"){
+    const section=el("div");
+    append(section,el("h3","AI voice critic"),el("p","A separate OpenCode Go review of this exact version. Runs only on request; may consume inference allowance. Never edits automatically.","muted"));
+    const run=el("button","Run AI voice critique","secondary");
+    const report=el("div");
+    const showCritique=(data)=>{
+      report.replaceChildren();
+      if(data.state==="not_run"){append(report,el("p","No AI critique for this version yet.","muted"));return;}
+      if(data.state!=="completed"){
+        append(report,el("p","Critique state: "+data.state+(data.failure_reason?" ("+data.failure_reason+")":""),"warn"));return;
+      }
+      const v=data.evaluation||{};
+      append(report,el("p","Assessment: "+(v.verdict||"review"),"muted"));
+      append(report,el("pre",
+        "Strengths:\\n"+(v.strengths||[]).map(x=>"• "+x).join("\\n")
+        +"\\n\\nIssues:\\n"+(v.issues||[]).map(x=>"• "+x).join("\\n")
+        +"\\n\\nRationale:\\n"+(v.explanation||"")));
+      append(report,el("h3","Suggested revision (not saved)"),el("pre",v.suggested_revision||""));
+      if(v.suggestion_style_check){
+        const findings=v.suggestion_style_check;
+        append(report,el("p",findings.passes_mechanical_checks?
+          "Suggested revision passes mechanical checks. Human review still required.":
+          "Suggested revision needs edits: "+(findings.blocking||[]).join("; "),"muted"));
+      }
+      const use=el("button","Copy suggestion into editor","secondary");
+      use.addEventListener("click",()=>{
+        if(selected?.id!==d.id||selected?.version!==d.version){
+          message("Draft changed. Reload before using this suggestion.");return;
+        }
+        input.value=v.suggested_revision||"";updateCount();
+        message("Suggestion copied into editor but NOT saved. Review and click Save revision if you want to keep it.");
+      });
+      report.appendChild(use);
+    };
+    run.addEventListener("click",async()=>{
+      if(!window.confirm("Run one paid OpenCode Go voice critique for version "+d.version+"? This will not publish or edit the draft."))return;
+      run.disabled=true;
+      try{
+        const result=await api("/api/dashboard/drafts/"+d.id+"/voice-critique","POST");
+        showCritique(result);message("AI critique saved for draft version "+d.version+". Nothing was published.");
+      }catch(e){message("Critique failed: "+e.message);run.disabled=false;}
+    });
+    append(section,run,report);root.appendChild(section);
+    api("/api/dashboard/drafts/"+d.id+"/voice-critique").then(data=>{
+      if(selected?.id===d.id&&selected?.version===d.version){
+        showCritique(data);
+        if(data.state!=="not_run")run.disabled=true;
+      }
+    }).catch(e=>message("Critique history unavailable: "+e.message));
+  }
   const history=el("button","Show revision history","secondary");
   history.addEventListener("click",async()=>{
     try{
