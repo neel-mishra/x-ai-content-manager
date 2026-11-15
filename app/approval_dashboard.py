@@ -32,7 +32,7 @@ a{color:#a6c8fc;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:an
 </style>
 </head>
 <body>
-<header><div class="sub">AI TWITTER CONTENT MANAGER / @neelmishh</div><h1>Editorial approval</h1><div class="sub">Private review workspace · No publishing or scheduling controls</div></header>
+<header><div class="sub">AI TWITTER CONTENT MANAGER / @neelmishh</div><h1>Editorial approval</h1><div class="sub">Private review workspace · No publishing controls</div><p><a href="/operations">Open Content Operations: ideas, batch review, staging</a></p></header>
 <main>
 <div class="top">
 <input id="key" type="password" placeholder="Paste X_ADMIN_KEY (not saved)" autocomplete="off">
