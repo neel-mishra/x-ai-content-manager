@@ -109,6 +109,14 @@ function renderBatch(root){
   const review=drafts.filter(d=>["draft","review"].includes(d.status));
   if(!review.length){root.appendChild(row("No drafts awaiting review."));return;}
   const controls=e("div",undefined,"actions");
+  const diagnostics=e("button","Check approval system","secondary");
+  diagnostics.onclick=async()=>{
+    try{
+      const status=await api("/api/ops/batch-diagnostics");
+      say(status.schema_ready?"Approval database schema is ready.":"Database setup incomplete: "+JSON.stringify(status.missing_columns));
+    }catch(err){say("Diagnostic failed: "+err.message);}
+  };
+  controls.appendChild(diagnostics);
   const clear=e("button","Clear selections","secondary");
   clear.onclick=()=>{choices.clear();render();};controls.appendChild(clear);root.appendChild(controls);
   for(const d of review){
@@ -120,7 +128,10 @@ function renderBatch(root){
     put(block,label,row("Version "+d.version+" · "+d.character_count+" characters · "+d.status),e("p",d.body));
     if(d.source_url)block.appendChild(link(d.source_url,"Source"));
     const lint=d.style_check||{};
-    if((lint.blocking||[]).length)block.appendChild(row("Blocked: "+lint.blocking.join("; "),"warn"));
+    if((lint.blocking||[]).length){
+      block.appendChild(row("Blocked: "+lint.blocking.join("; "),"warn"));
+      block.appendChild(link("/dashboard","Open draft editor to fix this post"));
+    }
     if(select.checked){
       const decision=document.createElement("select");
       for(const val of ["approved","rejected"]){const op=document.createElement("option");op.value=val;op.textContent=val;decision.appendChild(op);}
