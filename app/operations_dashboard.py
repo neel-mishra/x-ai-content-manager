@@ -85,6 +85,8 @@ function renderIdeas(root){
     else if(idea.generation_state!=="not_started")actions.appendChild(row("Previous generation attempt exists. No automatic retry."));
     else{
       const gen=e("button","Generate one draft");
+      gen.disabled=idea.status!=="approved"||idea.evidence_status==="rejected";
+      if(gen.disabled)actions.appendChild(row("Prioritize this idea before generating."));
       gen.onclick=async()=>{
         if(!confirm("Generate one unapproved draft with OpenCode Go? This uses model inference allowance."))return;
         gen.disabled=true;
