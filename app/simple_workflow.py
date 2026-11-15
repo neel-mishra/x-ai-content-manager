@@ -4,6 +4,7 @@ Save and approve use the same document version and never publish to X.
 """
 import hashlib
 import logging
+import uuid
 from typing import Literal
 from uuid import UUID
 
@@ -40,9 +41,11 @@ def draft_action(draft_id: UUID, payload: DraftAction,
         blocks = check_style(text, "post")["blocking"]
         if blocks:
             raise HTTPException(status_code=409, detail={"error": "Fix this draft before approval", "issues": blocks})
+    stage = "connect"
     try:
         with _db() as conn:
             with conn.cursor() as cur:
+                stage = "read_draft"
                 cur.execute(
                     "SELECT version,status,kind,body FROM drafts WHERE id=%s FOR UPDATE",
                     (draft_id,)
@@ -64,6 +67,7 @@ def draft_action(draft_id: UUID, payload: DraftAction,
                 if changed:
                     # Keep saving independent from optional revision-history tables.
                     # The drafts.version field provides concurrency safety.
+                    stage = "save_draft"
                     cur.execute(
                         "UPDATE drafts SET body=%s,version=%s,status='review' WHERE id=%s",
                         (text, new_version, draft_id)
@@ -72,6 +76,7 @@ def draft_action(draft_id: UUID, payload: DraftAction,
                 if payload.action in ("approve", "reject"):
                     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
                     approved = payload.action == "approve"
+                    stage = "record_approval"
                     cur.execute(
                         "INSERT INTO approvals "
                         "(draft_id,draft_version,body_sha256,decision,reviewer,"
@@ -81,6 +86,7 @@ def draft_action(draft_id: UUID, payload: DraftAction,
                          "approved" if approved else "rejected",
                          approved,approved,approved)
                     )
+                    stage = "set_status"
                     cur.execute(
                         "UPDATE drafts SET status=%s WHERE id=%s",
                         ("approved" if approved else "rejected",draft_id)
@@ -95,12 +101,23 @@ def draft_action(draft_id: UUID, payload: DraftAction,
     except psycopg.UniqueViolation:
         raise HTTPException(status_code=409, detail="This version already has an approval decision")
     except psycopg.Error as exc:
-        log.exception("Single draft action failed for %s", draft_id)
+        incident = uuid.uuid4().hex[:10]
+        log.exception("Studio database error incident=%s stage=%s", incident, stage)
         raise HTTPException(status_code=503, detail={
-            "error": "Could not save to Neon",
+            "error": "Database operation failed. Nothing committed.",
+            "stage": stage,
             "code": exc.sqlstate or "database_error",
-            "hint": "Nothing changed. The database rejected this operation. Check server logs."
-        })
+            "incident": incident,
+        }) from None
+    except Exception as exc:
+        incident = uuid.uuid4().hex[:10]
+        log.exception("Studio unexpected error incident=%s stage=%s", incident, stage)
+        raise HTTPException(status_code=500, detail={
+            "error": "Unexpected server error. Nothing committed.",
+            "stage": stage,
+            "error_type": type(exc).__name__,
+            "incident": incident,
+        }) from None
 
     return {
         "draft_id": str(draft_id), "status": final_status,
