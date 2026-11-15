@@ -182,8 +182,10 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                 draft_id = cur.fetchone()[0]
                 cur.execute(
                     "UPDATE editorial_generations SET state='completed',draft_id=%s,"
+                    "rationale=%s,factual_checks=%s::jsonb,privacy_flags=%s::jsonb,"
                     "finished_at=now() WHERE editorial_idea_id=%s",
-                    (draft_id, body.idea_id),
+                    (draft_id, rationale, json.dumps([str(x)[:240] for x in checks[:5]]),
+                     json.dumps([str(x)[:240] for x in flags[:5]]), body.idea_id),
                 )
     except psycopg.Error:
         _mark_failure(body.idea_id, "save_failed")
