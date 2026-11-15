@@ -62,20 +62,11 @@ def draft_action(draft_id: UUID, payload: DraftAction,
                 new_version = version + int(changed)
 
                 if changed:
-                    # Snapshot pre-edit text and new version in the same transaction.
-                    cur.execute(
-                        "INSERT INTO draft_revisions (draft_id,version,body) "
-                        "VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                        (draft_id, version, original)
-                    )
+                    # Keep saving independent from optional revision-history tables.
+                    # The drafts.version field provides concurrency safety.
                     cur.execute(
                         "UPDATE drafts SET body=%s,version=%s,status='review' WHERE id=%s",
                         (text, new_version, draft_id)
-                    )
-                    cur.execute(
-                        "INSERT INTO draft_revisions (draft_id,version,body) "
-                        "VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                        (draft_id, new_version, text)
                     )
 
                 if payload.action in ("approve", "reject"):
@@ -108,7 +99,7 @@ def draft_action(draft_id: UUID, payload: DraftAction,
         raise HTTPException(status_code=503, detail={
             "error": "Could not save to Neon",
             "code": exc.sqlstate or "database_error",
-            "hint": "Nothing changed. Check the database migration 009 and server logs."
+            "hint": "Nothing changed. The database rejected this operation. Check server logs."
         })
 
     return {
