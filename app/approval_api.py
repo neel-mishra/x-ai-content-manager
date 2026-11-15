@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.x_oauth import _db
+from app.style_checks import check_style
 
 router = APIRouter()
 
@@ -31,6 +32,7 @@ def as_draft(r):
         "evidence_status": r[11], "privacy_review_required": r[12],
         "character_count": len(r[2]),
         "within_length_target": len(r[2]) <= 280,
+        "style_check": check_style(r[2], r[4]),
     }
 
 
@@ -140,8 +142,13 @@ def decide(draft_id: UUID, request: DecisionRequest,
                             status_code=409,
                             detail="Only original standalone posts can be approved here; replies require manual handling",
                         )
-                    if len(body) > 280:
-                        raise HTTPException(status_code=409, detail="Post exceeds 280 characters; edit first")
+                    style_result = check_style(body, kind)
+                    if style_result["blocking"]:
+                        raise HTTPException(
+                            status_code=409,
+                            detail={"error": "Writing skill check failed",
+                                    "issues": style_result["blocking"]},
+                        )
                     if not (request.evidence_reviewed and request.privacy_reviewed
                             and request.originality_reviewed):
                         raise HTTPException(
