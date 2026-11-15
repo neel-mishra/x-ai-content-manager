@@ -25,6 +25,57 @@ class DraftRequest(BaseModel):
     idea_id: int = Field(gt=0)
 
 
+class OutputValidationError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def parse_draft_response(payload):
+    """Accept a complete JSON object, optionally fenced or preceded by prose."""
+    try:
+        choice = payload["choices"][0]
+        message = choice["message"]
+        content = message.get("content")
+    except (KeyError, IndexError, TypeError):
+        raise OutputValidationError("missing_message")
+    if isinstance(content, list):
+        content = "\n".join(
+            item.get("text", "") for item in content
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        )
+    if not isinstance(content, str) or not content.strip():
+        reason = choice.get("finish_reason")
+        if reason == "length":
+            raise OutputValidationError("output_token_limit")
+        raise OutputValidationError("empty_content")
+    value = content.strip()
+    if value.startswith("```") and "\n" in value:
+        value = value.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError:
+        start = value.find("{")
+        if start < 0:
+            raise OutputValidationError("no_json_object")
+        try:
+            data, _ = json.JSONDecoder().raw_decode(value[start:])
+        except json.JSONDecodeError:
+            raise OutputValidationError("malformed_json")
+    if not isinstance(data, dict) or not isinstance(data.get("post"), str):
+        raise OutputValidationError("missing_post")
+    post = data["post"].strip()
+    if not post:
+        raise OutputValidationError("empty_post")
+    if len(post) > 280:
+        raise OutputValidationError("post_too_long")
+    checks = data.get("factual_checks", [])
+    flags = data.get("privacy_flags", [])
+    if not isinstance(checks, list) or not isinstance(flags, list):
+        raise OutputValidationError("invalid_review_fields")
+    return post, str(data.get("rationale", ""))[:1200], checks, flags
+
+
 def _mark_failure(idea_id: int, category: str):
     try:
         with _db() as conn:
@@ -73,8 +124,10 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                     "state='started',failure_category=NULL,finished_at=NULL,"
                     "attempt_count=editorial_generations.attempt_count+1 "
                     "WHERE editorial_generations.state='failed' "
-                    "AND editorial_generations.failure_category='provider_http_400' "
-                    "AND editorial_generations.attempt_count=1 "
+                    "AND ((editorial_generations.failure_category='provider_http_400' "
+                    "AND editorial_generations.attempt_count=1) "
+                    "OR (editorial_generations.failure_category='invalid_model_output' "
+                    "AND editorial_generations.attempt_count=2)) "
                     "AND editorial_generations.draft_id IS NULL "
                     "RETURNING editorial_idea_id",
                     (body.idea_id, MODEL),
@@ -144,25 +197,11 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                         {"role": "user", "content": prompt},
                     ],
                     "temperature": 0.4,
-                    "max_tokens": 600,
+                    "max_tokens": 1600,
                 },
             )
             resp.raise_for_status()
-            raw = resp.json()["choices"][0]["message"]["content"]
-        if not isinstance(raw, str):
-            raise ValueError("Missing string content")
-        value = raw.strip()
-        if value.startswith("```"):
-            value = value.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-        output = json.loads(value)
-        text = output["post"].strip()
-        if not text or len(text) > 280:
-            raise ValueError("Draft is empty or over 280 characters")
-        rationale = str(output.get("rationale", ""))[:1200]
-        checks = output.get("factual_checks", [])
-        flags = output.get("privacy_flags", [])
-        if not isinstance(checks, list) or not isinstance(flags, list):
-            raise ValueError("Invalid review fields")
+            text, rationale, checks, flags = parse_draft_response(resp.json())
     except httpx.HTTPStatusError as exc:
         _mark_failure(body.idea_id, "provider_http_" + str(exc.response.status_code))
         raise HTTPException(
@@ -176,9 +215,20 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
     except httpx.RequestError:
         _mark_failure(body.idea_id, "provider_network")
         raise HTTPException(status_code=502, detail="Could not reach OpenCode Go")
+    except OutputValidationError as exc:
+        _mark_failure(body.idea_id, "invalid_model_output")
+        raise HTTPException(status_code=502, detail={
+            "error": "Model output failed validation",
+            "reason": exc.code,
+            "retry": False,
+        })
     except (ValueError, KeyError, IndexError, TypeError):
         _mark_failure(body.idea_id, "invalid_model_output")
-        raise HTTPException(status_code=502, detail="Model output failed validation")
+        raise HTTPException(status_code=502, detail={
+            "error": "Provider response could not be interpreted",
+            "reason": "invalid_response_shape",
+            "retry": False,
+        })
 
     try:
         with _db() as conn:
