@@ -14,6 +14,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.x_oauth import _db
+from app.style_checks import check_style
 
 router = APIRouter()
 BASE = Path(__file__).resolve().parent.parent
@@ -278,6 +279,7 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
         "requires_evidence_review": evidence != "verified",
         "requires_privacy_review": bool(sensitive),
         "approval_status": "not_approved",
+        "style_check": check_style(text, "post"),
         "character_count": len(text),
         "within_x_character_limit": len(text) <= 280,
         "needs_length_edit": len(text) > 280,
