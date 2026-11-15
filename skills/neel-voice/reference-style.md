@@ -19,7 +19,7 @@ Use this guide to make LLM-generated writing sound like Neel's natural writing s
 ## Syntax And Sentence Mechanics
 - Prefers medium-to-long sentences that chain logic with clear transitions.
 - Frequently uses colons to introduce frameworks, definitions, or examples.
-- Uses em dash for contrast or qualification.
+- Never use em dashes in X posts, replies, quotes, threads, or drafts. Use periods, commas, colons, or parentheses instead.
 - Parentheses are common for clarifications, examples, and constraints.
 - Uses quoted labels for operating concepts (e.g., "Single Source of Truth," "Friction-to-Value Ratio").
 - Uses slash constructions for paired options (e.g., "Excel / Google Sheets," "pass/fail").
@@ -96,7 +96,7 @@ Write in a strategic-operator voice that sounds human, pragmatic, and execution-
 Style requirements:
 - Tone: confident but not absolute; collaborative; business-formal but direct.
 - Structure: begin with context and scale pressure, then segment into clear buckets/frameworks.
-- Syntax: medium-to-long sentences with transitions, occasional em dashes, parenthetical clarifications, and quoted operating terms.
+- Syntax: medium-to-long sentences with transitions, no em dashes, parenthetical clarifications, and quoted operating terms.
 - Content pattern: for each recommendation include bottleneck -> intervention -> rationale -> impact.
 - Decision lens: prioritize adoption, ROI, and workflow fit over novelty.
 - Automation philosophy: automate repetitive linear tasks; keep human judgment for risk, negotiation, and ambiguous decisions.
