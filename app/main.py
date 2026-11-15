@@ -28,6 +28,8 @@ from app.content_ops import router as content_ops_router
 app.include_router(content_ops_router)
 from app.operations_dashboard import router as operations_dashboard_router
 app.include_router(operations_dashboard_router)
+from app.simple_workflow import router as simple_workflow_router
+app.include_router(simple_workflow_router)
 
 @app.get("/health")
 def health():
