@@ -48,7 +48,7 @@ async function api(url,method="GET",data){
   body:data?JSON.stringify(data):undefined,cache:"no-store",credentials:"omit"});
  let payload={};try{payload=await response.json();}catch(_){}
  if(!response.ok){let reason=payload.detail||response.status;
-   if(typeof reason==="object")reason=[reason.error||"Request failed",...(reason.issues||[]),reason.code||""].filter(Boolean).join(": ");
+   if(typeof reason==="object")reason=[reason.error||"Request failed",...(reason.issues||[]),reason.stage?"stage="+reason.stage:"",reason.code?"code="+reason.code:"",reason.error_type?"type="+reason.error_type:"",reason.incident?"incident="+reason.incident:""].filter(Boolean).join(" | ");
    throw Error(String(reason));}
  return payload;
 }
@@ -129,9 +129,21 @@ function render(){
      const result=await api("/api/workspace/drafts/"+d.id,"POST",{
        version:d.version,body:value,action,owner_confirmed:action==="approve"
      });
-     await load(d.id);
+     // The write has succeeded at this point. Never label a failed screen
+     // refresh as a failed database save.
      message(action==="save"?"Saved to Neon, version "+result.version+".":"Post approved. Nothing published.");
-   }catch(err){inline.textContent="Could not "+action+": "+err.message;inline.className="error";busy(false);message("Save failed: "+err.message,true);}
+     dirty=false;
+     try{await load(d.id);}
+     catch(refreshError){
+       inline.textContent="Saved successfully, but could not refresh this view: "+refreshError.message;
+       inline.className="error";
+       busy(false);
+     }
+   }catch(err){
+     inline.textContent="Could not "+action+": "+err.message;
+     inline.className="error";busy(false);
+     message("Could not "+action+": "+err.message,true);
+   }
  }
  save.onclick=()=>submit("save");approve.onclick=()=>submit("approve");
  add(row,save,approve);editor.appendChild(row);
