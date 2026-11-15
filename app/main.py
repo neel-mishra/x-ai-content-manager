@@ -18,6 +18,10 @@ from app.editorial import router as editorial_router
 app.include_router(editorial_router)
 from app.generation import router as generation_router
 app.include_router(generation_router)
+from app.approval_api import router as approval_api_router
+app.include_router(approval_api_router)
+from app.approval_dashboard import router as approval_dashboard_router
+app.include_router(approval_dashboard_router)
 
 @app.get("/health")
 def health():
