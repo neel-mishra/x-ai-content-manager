@@ -2,6 +2,7 @@
 
 No X writes. No unbounded retries. A failed attempt must be reviewed before retry.
 """
+import hashlib
 import json
 import os
 import secrets
@@ -67,13 +68,21 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                     raise HTTPException(status_code=409, detail="Editorial idea is rejected")
                 cur.execute(
                     "INSERT INTO editorial_generations (editorial_idea_id,model) "
-                    "VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING editorial_idea_id",
+                    "VALUES (%s,%s) "
+                    "ON CONFLICT (editorial_idea_id) DO UPDATE SET "
+                    "state='started',failure_category=NULL,finished_at=NULL,"
+                    "attempt_count=editorial_generations.attempt_count+1 "
+                    "WHERE editorial_generations.state='failed' "
+                    "AND editorial_generations.failure_category='provider_http_400' "
+                    "AND editorial_generations.attempt_count=1 "
+                    "AND editorial_generations.draft_id IS NULL "
+                    "RETURNING editorial_idea_id",
                     (body.idea_id, MODEL),
                 )
                 if not cur.fetchone():
                     raise HTTPException(
                         status_code=409,
-                        detail="This idea already has a generation attempt. No new model call made.",
+                        detail="Generation already attempted or retry exhausted; no model call made.",
                     )
     except psycopg.Error:
         raise HTTPException(status_code=503, detail="Generation schema unavailable; apply migration 005")
@@ -120,7 +129,14 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
         with httpx.Client(timeout=22.0) as client:
             resp = client.post(
                 ENDPOINT,
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    # Required by OpenCode Go for external inference requests.
+                    "x-opencode-session": "ses_" + hashlib.sha256(
+                        f"neelmishh:editorial:{body.idea_id}".encode()
+                    ).hexdigest()[:24],
+                },
                 json={
                     "model": MODEL,
                     "messages": [
