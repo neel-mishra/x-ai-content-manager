@@ -118,8 +118,10 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                 if not idea:
                     raise HTTPException(status_code=404, detail="Editorial idea not found")
                 title, insight, angle, approval, evidence, sensitive, source_text, url = idea
-                if approval == "rejected" or evidence == "rejected":
-                    raise HTTPException(status_code=409, detail="Editorial idea is rejected")
+                if evidence == "rejected":
+                    raise HTTPException(status_code=409, detail="Editorial evidence has been rejected")
+                if approval != "approved":
+                    raise HTTPException(status_code=409, detail="Prioritize this idea in Content Operations before generating")
                 cur.execute(
                     "INSERT INTO editorial_generations (editorial_idea_id,model) "
                     "VALUES (%s,%s) "
