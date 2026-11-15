@@ -137,19 +137,43 @@ function renderBatch(root){
     }
     root.appendChild(block);
   }
+  const summary=e("div",undefined,"panel");
+  const selectedCount=e("strong");
+  const feedback=e("p","", "muted");
   const submit=e("button","Record selected decisions");
+  const updateSummary=()=>{
+    selectedCount.textContent=choices.size+" draft"+(choices.size===1?"":"s")+" selected";
+    submit.disabled=choices.size===0;
+  };
+  updateSummary();
   submit.onclick=async()=>{
     const items=[...choices.values()].map(x=>({...x}));
-    if(!items.length){say("Select at least one draft.");return;}
-    if(items.some(x=>x.decision==="approved"&&!(x.evidence_reviewed&&x.privacy_reviewed&&x.originality_reviewed))){
-      say("Every approved draft needs its own three attestations.");return;
+    const show=text=>{feedback.textContent=text;say(text);};
+    if(!items.length){show("Select the checkbox beside a draft title first.");return;}
+    const failing=items.filter(x=>x.decision==="approved" && !(x.evidence_reviewed&&x.privacy_reviewed&&x.originality_reviewed));
+    if(failing.length){show("Every approval requires all three confirmations. Missing for "+failing.length+" draft(s).");return;}
+    const blocked=items.filter(x=>x.decision==="approved"&&
+      (drafts.find(d=>d.id===x.draft_id)?.style_check?.blocking||[]).length);
+    if(blocked.length){
+      show("Cannot approve: "+blocked.length+" selected draft(s) violate writing rules. Open the individual editor to fix character limits or prohibited punctuation.");
+      return;
     }
-    if(!confirm("Record "+items.length+" draft decisions? No posts will publish."))return;
-    submit.disabled=true;
-    try{const result=await api("/api/ops/batch-decisions","POST",{items});choices.clear();say(result.count+" decisions recorded. Nothing published.");await refresh();}
-    catch(err){say("Batch rejected; no decisions committed: "+err.message);submit.disabled=false;}
+    if(!confirm("Record "+items.length+" draft decisions? No posts will publish.")){
+      show("Submission cancelled.");return;
+    }
+    submit.disabled=true;show("Submitting "+items.length+" decision(s)...");
+    try{
+      const result=await api("/api/ops/batch-decisions","POST",{items});
+      choices.clear();
+      await refresh();
+      show(result.count+" decisions recorded successfully. Nothing published.");
+    }catch(err){
+      show("Batch rejected; no decisions committed: "+err.message);
+      submit.disabled=false;
+    }
   };
-  root.appendChild(submit);
+  put(summary,selectedCount,feedback,submit);
+  root.appendChild(summary);
 }
 function renderSchedule(root){
   put(root,e("h2","Approved-post staging"),row("This creates a future-dated queue entry only. No scheduler, worker or X publishing API has been enabled."));
