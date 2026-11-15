@@ -6,6 +6,9 @@ CREATE TABLE IF NOT EXISTS editorial_generations (
     state TEXT NOT NULL DEFAULT 'started'
         CHECK (state IN ('started','completed','failed')),
     failure_category TEXT,
+    rationale TEXT,
+    factual_checks JSONB NOT NULL DEFAULT '[]'::jsonb,
+    privacy_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
     model TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     finished_at TIMESTAMPTZ
