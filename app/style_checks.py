@@ -24,6 +24,8 @@ def check_style(body: str, kind: str = "post") -> dict:
     warnings = []
     if not text:
         blocking.append("Draft is empty.")
+    if "\u2014" in text:
+        blocking.append("Em dash is prohibited by the writing skill. Replace it with a period, comma, colon, or parentheses.")
     if kind == "post" and len(text) > 280:
         blocking.append(f"Standalone post is {len(text)} characters, above the 280-character target.")
     if kind in ("reply", "quote", "thread"):
