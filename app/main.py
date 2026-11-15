@@ -24,6 +24,8 @@ from app.approval_dashboard import router as approval_dashboard_router
 app.include_router(approval_dashboard_router)
 from app.voice_critic import router as voice_critic_router
 app.include_router(voice_critic_router)
+from app.content_ops import router as content_ops_router
+app.include_router(content_ops_router)
 
 @app.get("/health")
 def health():
