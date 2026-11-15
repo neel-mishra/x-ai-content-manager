@@ -105,7 +105,7 @@ function renderEditor() {
   const input=el("textarea");input.value=d.body;input.maxLength=4000;
   input.disabled=!["review","draft"].includes(d.status);
   const count=el("span","", "muted");
-  const updateCount=()=>{const n=input.value.trim().length;count.textContent=n+" characters"+(n>280?" · above 280-character target":"");count.className=n>280?"warn":"muted";};
+  const updateCount=()=>{const value=input.value.trim(),n=value.length,hasEmDash=value.includes("\u2014");count.textContent=n+" characters"+(n>280?" · above 280-character target":"")+(hasEmDash?" · BLOCKED: em dash prohibited":"");count.className=(n>280||hasEmDash)?"warn":"muted";};
   input.addEventListener("input",updateCount);
   append(root,el("h3","Draft text"),input);
   const editRow=el("div",undefined,"controls");
