@@ -67,8 +67,10 @@ def parse_draft_response(payload):
     post = data["post"].strip()
     if not post:
         raise OutputValidationError("empty_post")
-    if len(post) > 280:
-        raise OutputValidationError("post_too_long")
+    # Preserve longer drafts for manual editing rather than discarding paid output.
+    # They remain status='review' and cannot be published without editing and approval.
+    if len(post) > 4000:
+        raise OutputValidationError("post_extremely_long")
     checks = data.get("factual_checks", [])
     flags = data.get("privacy_flags", [])
     if not isinstance(checks, list) or not isinstance(flags, list):
@@ -127,7 +129,9 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                     "AND ((editorial_generations.failure_category='provider_http_400' "
                     "AND editorial_generations.attempt_count=1) "
                     "OR (editorial_generations.failure_category='invalid_model_output' "
-                    "AND editorial_generations.attempt_count=2)) "
+                    "AND editorial_generations.attempt_count=2) "
+                    "OR (editorial_generations.failure_category='invalid_model_output' "
+                    "AND editorial_generations.attempt_count=3)) "
                     "AND editorial_generations.draft_id IS NULL "
                     "RETURNING editorial_idea_id",
                     (body.idea_id, MODEL),
@@ -202,6 +206,11 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
             )
             resp.raise_for_status()
             text, rationale, checks, flags = parse_draft_response(resp.json())
+            if len(text) > 280:
+                checks = list(checks) + [
+                    f"Draft is {len(text)} characters; exceeds the 280-character target. "
+                    "Edit before any approval or publication."
+                ]
     except httpx.HTTPStatusError as exc:
         _mark_failure(body.idea_id, "provider_http_" + str(exc.response.status_code))
         raise HTTPException(
@@ -269,5 +278,8 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
         "requires_evidence_review": evidence != "verified",
         "requires_privacy_review": bool(sensitive),
         "approval_status": "not_approved",
+        "character_count": len(text),
+        "within_x_character_limit": len(text) <= 280,
+        "needs_length_edit": len(text) > 280,
         "published": False,
     }
