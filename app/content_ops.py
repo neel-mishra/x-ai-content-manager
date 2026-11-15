@@ -3,6 +3,8 @@
 No X publishing endpoint. Scheduling is a draft queue without a worker.
 """
 import hashlib
+import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
@@ -16,6 +18,7 @@ from app.approval_api import require_admin
 from app.style_checks import check_style
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/api/ops/ideas")
@@ -95,18 +98,49 @@ class BatchRequest(BaseModel):
     items: list[BatchItem] = Field(min_length=1,max_length=20)
 
 
+@router.get("/api/ops/batch-diagnostics")
+def batch_diagnostics(x_admin_key: str | None = Header(default=None)):
+    """Read-only readiness check; no draft state changes."""
+    require_admin(x_admin_key)
+    required = {
+        "drafts": {"id", "version", "body", "kind", "status"},
+        "approvals": {"draft_id", "draft_version", "body_sha256",
+                      "decision", "reviewer", "evidence_reviewed",
+                      "privacy_reviewed", "originality_reviewed"},
+    }
+    try:
+        with _db() as conn:
+            rows = conn.execute(
+                "SELECT table_name,column_name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name IN ('drafts','approvals')"
+            ).fetchall()
+    except psycopg.Error:
+        raise HTTPException(status_code=503, detail="Could not inspect approval schema")
+    present = {}
+    for table, column in rows:
+        present.setdefault(table, set()).add(column)
+    missing = {
+        table: sorted(columns - present.get(table, set()))
+        for table, columns in required.items()
+    }
+    return {"schema_ready": not any(missing.values()), "missing_columns": missing,
+            "note": "Read-only. No decisions made."}
+
+
 @router.post("/api/ops/batch-decisions")
 def batch_decisions(request: BatchRequest,
                     x_admin_key: str | None = Header(default=None)):
-    """All-or-nothing transaction; reject batch if any single item is invalid."""
+    """All-or-nothing approval operation; actionable 409/422 for validation."""
     require_admin(x_admin_key)
     if len({item.draft_id for item in request.items}) != len(request.items):
         raise HTTPException(status_code=422, detail="Duplicate draft in batch")
-    items = sorted(request.items,key=lambda item:str(item.draft_id))
+    items = sorted(request.items, key=lambda item: str(item.draft_id))
     results = []
     try:
         with _db() as conn:
             with conn.cursor() as cur:
+                # Validate every item before any inserts, with row locks held throughout.
+                validated = []
                 for item in items:
                     cur.execute(
                         "SELECT version,status,kind,body FROM drafts WHERE id=%s FOR UPDATE",
@@ -115,37 +149,68 @@ def batch_decisions(request: BatchRequest,
                     row = cur.fetchone()
                     if not row:
                         raise HTTPException(status_code=404, detail="Draft not found")
-                    version,status,kind,body = row
-                    if status not in ("draft","review") or version != item.version:
+                    version, status, kind, body = row
+                    if status not in ("draft", "review") or version != item.version:
                         raise HTTPException(status_code=409, detail="Stale or decided draft in batch")
                     if item.decision == "approved":
                         if kind != "post":
-                            raise HTTPException(status_code=409, detail="Only original standalone posts may be approved")
-                        if not (item.evidence_reviewed and item.privacy_reviewed and item.originality_reviewed):
-                            raise HTTPException(status_code=422, detail="Every approval needs three explicit attestations")
-                        failures=check_style(body,kind)["blocking"]
+                            raise HTTPException(
+                                status_code=409,
+                                detail="Only original standalone posts may be approved",
+                            )
+                        if not (item.evidence_reviewed and item.privacy_reviewed
+                                and item.originality_reviewed):
+                            raise HTTPException(
+                                status_code=422,
+                                detail="Every approval needs three explicit attestations",
+                            )
+                        failures = check_style(body, kind)["blocking"]
                         if failures:
-                            raise HTTPException(status_code=409, detail={"draft_id":str(item.draft_id),"style_blocks":failures})
-                    digest=hashlib.sha256(body.encode("utf-8")).hexdigest()
+                            raise HTTPException(
+                                status_code=409,
+                                detail={"error": "Writing skill blocks approval",
+                                        "draft_id": str(item.draft_id),
+                                        "issues": failures},
+                            )
+                    validated.append((item, version, body))
+
+                for item, version, body in validated:
+                    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
                     cur.execute(
                         "INSERT INTO approvals (draft_id,draft_version,body_sha256,"
                         "decision,reviewer,evidence_reviewed,privacy_reviewed,originality_reviewed) "
                         "VALUES (%s,%s,%s,%s,'owner',%s,%s,%s)",
-                        (item.draft_id,version,digest,item.decision,
-                         item.evidence_reviewed,item.privacy_reviewed,item.originality_reviewed)
+                        (item.draft_id, version, digest, item.decision,
+                         item.evidence_reviewed, item.privacy_reviewed,
+                         item.originality_reviewed),
                     )
                     cur.execute(
                         "UPDATE drafts SET status=%s WHERE id=%s",
-                        (item.decision,item.draft_id)
+                        (item.decision, item.draft_id),
                     )
-                    results.append({"draft_id":str(item.draft_id),"version":version,
-                                    "decision":item.decision})
+                    results.append({
+                        "draft_id": str(item.draft_id), "version": version,
+                        "decision": item.decision,
+                    })
+    except HTTPException:
+        raise
     except psycopg.UniqueViolation:
-        raise HTTPException(status_code=409, detail="A draft version has already been decided")
+        raise HTTPException(status_code=409, detail="Draft version already decided")
     except psycopg.Error:
-        raise HTTPException(status_code=503, detail="Batch transaction failed; nothing committed")
-    return {"results":results,"count":len(results),"published":False,
-            "scheduled":False}
+        logger.exception("Batch decision database error")
+        raise HTTPException(status_code=503, detail="Batch approval database failed; no changes committed")
+    except Exception as exc:
+        incident = uuid.uuid4().hex[:10]
+        logger.exception("Unexpected batch decision error incident=%s", incident)
+        raise HTTPException(
+            status_code=500,
+            detail={"error": "Unexpected batch approval failure",
+                    "incident": incident,
+                    "error_type": type(exc).__name__,
+                    "note": "No decisions committed. Check Vercel runtime logs."},
+        ) from None
+    return {"results": results, "count": len(results), "published": False,
+            "scheduled": False}
 
 
 @router.get("/api/ops/schedule")
