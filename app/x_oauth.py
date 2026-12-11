@@ -202,6 +202,50 @@ def _safe_log_usage(
         pass
 
 
+_USAGE_CAPPED_MARKERS = (
+    "usage-capped",
+    "usage_capped",
+    "usage cap",
+    "spending cap",
+    "credit",
+    "payment required",
+    "quota exceeded",
+    "insufficient credit",
+)
+
+
+def _response_is_usage_capped(response: httpx.Response) -> bool:
+    """Return True when a 429 is a non-retryable usage-cap / credit-exhausted reply.
+
+    X reports cap/credit exhaustion as HTTP 429 with a problem ``type`` such as
+    ``https://api.x.com/2/problems/usage-capped``. That will not clear by
+    retrying, so the resilience loop must fail fast instead of backing off.
+    """
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(payload, Mapping):
+        return False
+    parts: list[str] = []
+
+    def _collect(obj: Any) -> None:
+        if not isinstance(obj, Mapping):
+            return
+        for key in ("type", "title", "detail", "reason", "message", "error"):
+            value = obj.get(key)
+            if isinstance(value, str):
+                parts.append(value.lower())
+        nested = obj.get("errors")
+        if isinstance(nested, list):
+            for item in nested:
+                _collect(item)
+
+    _collect(payload)
+    haystack = " ".join(parts)
+    return any(marker in haystack for marker in _USAGE_CAPPED_MARKERS)
+
+
 def request_with_resilience(
     client: httpx.Client,
     method: str,
@@ -259,6 +303,13 @@ def request_with_resilience(
             )
 
         if response.status_code == 429:
+            if _response_is_usage_capped(response):
+                raise XRateLimitError(
+                    "X API usage cap or credit exhausted; not retrying",
+                    response=response,
+                    rate_limit=rate_limit,
+                    attempts=retries_429 + 1,
+                )
             if retries_429 >= max_retries:
                 raise XRateLimitError(
                     "X API rate limit exceeded after retries",

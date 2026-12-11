@@ -229,6 +229,42 @@ def test_request_with_resilience_429_exhausted_raises_rate_limit_error():
     assert sleeps == [4.0, 4.0]
 
 
+def test_request_with_resilience_429_usage_capped_fails_fast_without_retry():
+    sleeps: list[float] = []
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(
+            429,
+            json={
+                "type": "https://api.x.com/2/problems/usage-capped",
+                "title": "Usage cap exceeded",
+                "detail": "Your monthly usage cap has been reached.",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(transport=transport) as client:
+        with pytest.raises(XRateLimitError) as exc_info:
+            request_with_resilience(
+                client,
+                "POST",
+                "https://api.x.com/2/tweets",
+                access_token="valid-token",
+                max_retries=5,
+                base_delay=1.0,
+                max_delay=8.0,
+                sleep_fn=sleeps.append,
+                random_fn=lambda: 0.5,
+            )
+
+    # Fail fast: one request, no backoff sleeps, reported on the first attempt.
+    assert calls["n"] == 1
+    assert sleeps == []
+    assert exc_info.value.attempts == 1
+
+
 def test_compute_backoff_delay_bounds_and_jitter():
     d_low = compute_backoff_delay(2, base_delay=1.0, max_delay=10.0, random_fn=lambda: 0.0)
     d_high = compute_backoff_delay(2, base_delay=1.0, max_delay=10.0, random_fn=lambda: 1.0)
