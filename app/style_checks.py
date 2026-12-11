@@ -18,7 +18,7 @@ PROMPT_TERMS = ("subscribe now", "like and follow", "retweet if", "comment below
 
 
 def check_style(body: str, kind: str = "post") -> dict:
-    text = body.strip()
+    text = (body or "").strip()
     low = text.casefold()
     blocking = []
     warnings = []
@@ -26,6 +26,8 @@ def check_style(body: str, kind: str = "post") -> dict:
         blocking.append("Draft is empty.")
     if "\u2014" in text:
         blocking.append("Em dash is prohibited by the writing skill. Replace it with a period, comma, colon, or parentheses.")
+    if "```" in text:
+        blocking.append("Markdown code fences are not allowed in X drafts.")
     if kind == "post" and len(text) > 280:
         blocking.append(f"Standalone post is {len(text)} characters, above the 280-character target.")
     if kind in ("reply", "quote", "thread"):
@@ -60,3 +62,12 @@ def check_style(body: str, kind: str = "post") -> dict:
         ],
         "scope": "Deterministic checks only; cannot certify semantic voice, factual truth, originality or confidentiality.",
     }
+
+
+def passes_deterministic_gate(body: str, kind: str = "post") -> tuple[bool, dict]:
+    """Run deterministic style checks and return (passed, report)."""
+    report = check_style(body, kind)
+    passed = bool(report["passes_mechanical_checks"]) and (
+        kind != "post" or report["character_count"] <= 280
+    )
+    return passed, report

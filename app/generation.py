@@ -13,13 +13,103 @@ import psycopg
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from app import voice_critic
+from app.style_checks import check_style, passes_deterministic_gate
 from app.x_oauth import _db
-from app.style_checks import check_style
 
 router = APIRouter()
 BASE = Path(__file__).resolve().parent.parent
 ENDPOINT = "https://opencode.ai/inference/go/openai/v1/chat/completions"
 MODEL = "glm-5.3-flash"
+DEFAULT_MAX_ATTEMPTS = 4
+DEFAULT_REPAIR_MAX_ATTEMPTS = 2
+
+
+def _parse_env_int(
+    name: str,
+    default: int,
+    *,
+    minimum: int = 1,
+    maximum: int | None = None,
+) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=f"Invalid {name} configuration") from exc
+    if value < minimum:
+        raise HTTPException(status_code=503, detail=f"Invalid {name} configuration")
+    if maximum is not None:
+        return min(value, maximum)
+    return value
+
+
+def get_max_attempts() -> int:
+    """Return configured max generation attempts (1..4; defaults to 4)."""
+    return _parse_env_int(
+        "GENERATION_MAX_ATTEMPTS",
+        DEFAULT_MAX_ATTEMPTS,
+        minimum=1,
+        maximum=4,
+    )
+
+
+def get_repair_max_attempts() -> int:
+    """Return bounded repair/shortening retry cap."""
+    if os.getenv("GENERATION_REPAIR_MAX_ATTEMPTS", "").strip():
+        return _parse_env_int(
+            "GENERATION_REPAIR_MAX_ATTEMPTS",
+            DEFAULT_REPAIR_MAX_ATTEMPTS,
+            minimum=0,
+        )
+    if os.getenv("GENERATION_MAX_ATTEMPTS", "").strip():
+        return get_max_attempts()
+    return DEFAULT_REPAIR_MAX_ATTEMPTS
+
+
+def _call_generation_model(
+    client: httpx.Client,
+    token: str,
+    idea_id: int,
+    system: str,
+    user_prompt: str,
+) -> httpx.Response:
+    return client.post(
+        ENDPOINT,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            # Required by OpenCode Go for external inference requests.
+            "x-opencode-session": "ses_" + hashlib.sha256(
+                f"neelmishh:editorial:{idea_id}".encode()
+            ).hexdigest()[:24],
+        },
+        json={
+            "model": MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.4,
+            "max_tokens": 1600,
+        },
+    )
+
+
+def _build_repair_prompt(draft_text: str, blocking_issues: list[str]) -> str:
+    issues_text = "\n".join(f"- {issue}" for issue in blocking_issues)
+    return (
+        "Revise and shorten the following draft X post so it passes every rule.\n"
+        f"Current character count: {len(draft_text)} (must be <= 280 characters).\n"
+        "Blocking issues to fix:\n"
+        f"{issues_text}\n\n"
+        "Current draft:\n"
+        f"{draft_text}\n\n"
+        "Respond ONLY as JSON object with keys: post (string), rationale (string), "
+        "factual_checks (array of strings), privacy_flags (array of strings)."
+    )
 
 
 class DraftRequest(BaseModel):
@@ -102,6 +192,9 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
     if os.getenv("LLM_PROVIDER") not in (None, "opencode_go"):
         raise HTTPException(status_code=503, detail="Unsupported LLM_PROVIDER")
 
+    max_attempts = get_max_attempts()
+    repair_cap = get_repair_max_attempts()
+
     # Reserve the idea before invoking an external provider: unique PK enforces
     # no duplicate requests even if Terminal submits twice simultaneously.
     try:
@@ -129,6 +222,7 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                     "state='started',failure_category=NULL,finished_at=NULL,"
                     "attempt_count=editorial_generations.attempt_count+1 "
                     "WHERE editorial_generations.state='failed' "
+                    "AND editorial_generations.attempt_count < %s "
                     "AND ((editorial_generations.failure_category='provider_http_400' "
                     "AND editorial_generations.attempt_count=1) "
                     "OR (editorial_generations.failure_category='invalid_model_output' "
@@ -137,7 +231,7 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
                     "AND editorial_generations.attempt_count=3)) "
                     "AND editorial_generations.draft_id IS NULL "
                     "RETURNING editorial_idea_id",
-                    (body.idea_id, MODEL),
+                    (body.idea_id, MODEL, max_attempts),
                 )
                 if not cur.fetchone():
                     raise HTTPException(
@@ -185,30 +279,34 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
         + "\nWrite one standalone post with original analysis."
     )
 
+    repair_attempts = 0
     try:
         with httpx.Client(timeout=22.0) as client:
-            resp = client.post(
-                ENDPOINT,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    # Required by OpenCode Go for external inference requests.
-                    "x-opencode-session": "ses_" + hashlib.sha256(
-                        f"neelmishh:editorial:{body.idea_id}".encode()
-                    ).hexdigest()[:24],
-                },
-                json={
-                    "model": MODEL,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.4,
-                    "max_tokens": 1600,
-                },
-            )
+            resp = _call_generation_model(client, token, body.idea_id, system, prompt)
             resp.raise_for_status()
             text, rationale, checks, flags = parse_draft_response(resp.json())
+
+            passed_gate, style_result = passes_deterministic_gate(text, "post")
+            while not passed_gate and repair_attempts < repair_cap:
+                repair_attempts += 1
+                repair_prompt = _build_repair_prompt(text, style_result["blocking"])
+                try:
+                    repair_resp = _call_generation_model(
+                        client, token, body.idea_id, system, repair_prompt
+                    )
+                    repair_resp.raise_for_status()
+                    text, rationale, checks, flags = parse_draft_response(repair_resp.json())
+                except (
+                    httpx.HTTPError,
+                    OutputValidationError,
+                    ValueError,
+                    KeyError,
+                    IndexError,
+                    TypeError,
+                ):
+                    continue
+                passed_gate, style_result = passes_deterministic_gate(text, "post")
+
             if len(text) > 280:
                 checks = [
                     f"Draft is {len(text)} characters; exceeds the 280-character target. "
@@ -269,6 +367,29 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
         _mark_failure(body.idea_id, "save_failed")
         raise HTTPException(status_code=503, detail="Draft could not be saved")
 
+    # Deterministic gate: never invoke voice_critic on a draft that fails style checks.
+    if passed_gate:
+        voice_critic_invoked = True
+        try:
+            critic_result = voice_critic.critique_draft(draft_id)
+            critic_info = {
+                "state": critic_result["state"],
+                "verdict": critic_result["evaluation"]["verdict"],
+                "score": critic_result["critic_score"],
+                "passed": critic_result["critic_passed"],
+                "issues": critic_result["evaluation"]["issues"],
+                "suggested_revision": critic_result["evaluation"]["suggested_revision"],
+            }
+        except voice_critic.CriticError as exc:
+            critic_info = {"state": "failed", "reason": str(exc)}
+    else:
+        voice_critic_invoked = False
+        critic_info = {
+            "state": "skipped",
+            "reason": "deterministic_style_check_failed",
+            "blocking": style_result["blocking"],
+        }
+
     return {
         "status": "saved_for_review",
         "draft_id": str(draft_id),
@@ -281,9 +402,12 @@ def generate_draft(body: DraftRequest, x_admin_key: str | None = Header(default=
         "requires_evidence_review": evidence != "verified",
         "requires_privacy_review": bool(sensitive),
         "approval_status": "not_approved",
-        "style_check": check_style(text, "post"),
+        "style_check": style_result,
         "character_count": len(text),
         "within_x_character_limit": len(text) <= 280,
         "needs_length_edit": len(text) > 280,
+        "repair_attempts": repair_attempts,
+        "voice_critic_invoked": voice_critic_invoked,
+        "critic": critic_info,
         "published": False,
     }
